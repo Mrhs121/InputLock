@@ -8,3 +8,5 @@ Icon?
 InputLock.app/
 .module-cache/
 Assets/*.iconset/
+*.dmg
+*.dmg.sha256
