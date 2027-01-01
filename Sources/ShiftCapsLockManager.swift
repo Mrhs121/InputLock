@@ -49,13 +49,13 @@ final class ShiftCapsLockManager: ObservableObject {
         .maskSecondaryFn
     ]
 
-    /// Virtual key codes for A-Z on US ANSI layout (digits/symbols stay untouched like real Caps Lock).
-    private static let letterKeyCodes: Set<Int64> = [
-        0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
-        11, 12, 13, 14, 15, 16, 17,
-        31, 32, 34, 35,
-        37, 38, 40,
-        45, 46
+    /// Fallback key code -> lowercase letter map for US ANSI layout.
+    private static let letterKeyMap: [Int64: String] = [
+        0: "a", 1: "s", 2: "d", 3: "f", 4: "h", 5: "g", 6: "z", 7: "x", 8: "c", 9: "v",
+        11: "b", 12: "q", 13: "w", 14: "e", 15: "r", 16: "y", 17: "t",
+        31: "o", 32: "u", 34: "i", 35: "p",
+        37: "l", 38: "j", 40: "k",
+        45: "n", 46: "m"
     ]
 
     private init() {
@@ -153,20 +153,32 @@ final class ShiftCapsLockManager: ObservableObject {
         }
 
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
-        guard let tap = CGEvent.tapCreate(
+        let callback: CGEventTapCallBack = { _, type, event, refcon -> Unmanaged<CGEvent>? in
+            guard let refcon else {
+                return Unmanaged.passUnretained(event)
+            }
+            let manager = Unmanaged<ShiftCapsLockManager>.fromOpaque(refcon).takeUnretainedValue()
+            return manager.handleEvent(type: type, event: event)
+        }
+
+        // Prefer .cghidEventTap so flag/unicode mutations happen BEFORE WindowServer / IMKit (Sogou).
+        let createdTap = CGEvent.tapCreate(
+            tap: .cghidEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: selfPtr
+        ) ?? CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .defaultTap,
             eventsOfInterest: mask,
-            callback: { _, type, event, refcon -> Unmanaged<CGEvent>? in
-                guard let refcon else {
-                    return Unmanaged.passUnretained(event)
-                }
-                let manager = Unmanaged<ShiftCapsLockManager>.fromOpaque(refcon).takeUnretainedValue()
-                return manager.handleEvent(type: type, event: event)
-            },
+            callback: callback,
             userInfo: selfPtr
-        ) else {
+        )
+
+        guard let tap = createdTap else {
             NSLog("[InputLock] Failed to create CGEvent tap for Shift-to-CapsLock.")
             isTapRunning = false
             return
@@ -221,15 +233,29 @@ final class ShiftCapsLockManager: ObservableObject {
                (isTargetInputSourceActive?() ?? false) {
                 let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
                 let flags = event.flags
-                if Self.letterKeyCodes.contains(keyCode),
+                if let baseLetter = Self.letterKeyMap[keyCode],
                    flags.intersection(Self.nonShiftShortcutModifiers).isEmpty {
+                    let wantUppercase = !flags.contains(.maskShift)
+
                     var updatedFlags = flags
-                    if updatedFlags.contains(.maskShift) {
-                        updatedFlags.remove(.maskShift)
-                    } else {
+                    if wantUppercase {
                         updatedFlags.insert(.maskShift)
+                    } else {
+                        updatedFlags.remove(.maskShift)
                     }
                     event.flags = updatedFlags
+
+                    // Also rewrite the attached Unicode character string because apps and IMEs
+                    // (including Sogou) often read characters instead of just modifier flags.
+                    let existing = Self.readUnicodeString(from: event)
+                    let targetStr: String
+                    if existing.count == 1, existing.first?.isASCII == true, existing.first?.isLetter == true {
+                        targetStr = wantUppercase ? existing.uppercased() : existing.lowercased()
+                    } else {
+                        targetStr = wantUppercase ? baseLetter.uppercased() : baseLetter
+                    }
+                    let utf16 = Array(targetStr.utf16)
+                    event.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
                 }
             }
             return Unmanaged.passUnretained(event)
@@ -286,6 +312,14 @@ final class ShiftCapsLockManager: ObservableObject {
         }
 
         return Unmanaged.passUnretained(event)
+    }
+
+    private static func readUnicodeString(from event: CGEvent) -> String {
+        var buffer = [UniChar](repeating: 0, count: 8)
+        var length = 0
+        event.keyboardGetUnicodeString(maxStringLength: buffer.count, actualStringLength: &length, unicodeString: &buffer)
+        guard length > 0 else { return "" }
+        return String(utf16CodeUnits: Array(buffer.prefix(length)), count: length)
     }
 
     // MARK: - Subtle HUD Feedback
