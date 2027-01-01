@@ -21,6 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let id = manager?.currentSourceID else { return false }
             return InputSourceManager.isSogouSource(id)
         }
+        shiftCapsManager.onCapsLockStateChanged = { [weak self] in
+            self?.updateStatusIcon()
+        }
 
         let contentView = PopoverView(manager: manager, shiftCapsManager: shiftCapsManager) {
             NSApplication.shared.terminate(nil)
@@ -31,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.animates = true
 
         manager.onStateChanged = { [weak self] in
+            self?.shiftCapsManager.resetIfNotTargetSource()
             self?.updateStatusIcon()
         }
         updateStatusIcon()
@@ -38,14 +42,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateStatusIcon() {
         guard let button = statusItem.button else { return }
-        let symbolName = manager.isLockEnabled ? "lock.fill" : "keyboard"
-        let description = manager.isLockEnabled ? "输入法锁定：已开启" : "输入法锁定：已关闭"
+        let capsOn = shiftCapsManager.isEnabled && shiftCapsManager.isSoftwareCapsLockOn
+        let symbolName: String
+        let description: String
+        if capsOn {
+            symbolName = "capslock.fill"
+            description = "输入法锁定：软大写已开启"
+        } else if manager.isLockEnabled {
+            symbolName = "lock.fill"
+            description = "输入法锁定：已开启"
+        } else {
+            symbolName = "keyboard"
+            description = "输入法锁定：已关闭"
+        }
         let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: description)
         image?.isTemplate = true
         button.image = image
-        button.toolTip = manager.isLockEnabled
-            ? "输入法锁定已开启（默认：\(manager.defaultSourceName)）"
-            : "输入法锁定已关闭"
+        button.toolTip = capsOn
+            ? "大写锁定已开启（轻按 Shift 关闭）"
+            : (manager.isLockEnabled
+                ? "输入法锁定已开启（默认：\(manager.defaultSourceName)）"
+                : "输入法锁定已关闭")
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {

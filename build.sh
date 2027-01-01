@@ -40,7 +40,6 @@ swiftc \
   -framework Carbon \
   -framework ServiceManagement \
   -framework ApplicationServices \
-  -framework IOKit \
   "$DIR/Sources/InputSourceManager.swift" \
   "$DIR/Sources/ShiftCapsLockManager.swift" \
   "$DIR/Sources/PopoverView.swift" \

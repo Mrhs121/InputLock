@@ -2,8 +2,6 @@ import Foundation
 import AppKit
 import Carbon
 import ApplicationServices
-import IOKit
-import IOKit.hid
 
 @MainActor
 final class ShiftCapsLockManager: ObservableObject {
@@ -16,19 +14,27 @@ final class ShiftCapsLockManager: ObservableObject {
     @Published var isEnabled: Bool {
         didSet {
             defaults.set(isEnabled, forKey: enabledKey)
+            if !isEnabled {
+                setSoftwareCapsLock(false, showHUD: false)
+            }
             syncState()
         }
     }
 
     @Published private(set) var isAccessibilityGranted: Bool = false
     @Published private(set) var isTapRunning: Bool = false
+    @Published private(set) var isSoftwareCapsLockOn: Bool = false
 
-    /// Called by the event tap to confirm whether the active input source should trigger Caps Lock toggling.
+    /// Called by the event tap to confirm whether the active input source should trigger Shift-to-CapsLock.
     var isTargetInputSourceActive: (() -> Bool)?
+    /// Called when the software Caps Lock indicator state changes so the menu bar icon can update.
+    var onCapsLockStateChanged: (() -> Void)?
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var permissionPollTimer: Timer?
+    private var hudWindow: NSPanel?
+    private var hudDismissWorkItem: DispatchWorkItem?
 
     private var pendingShiftKeyCode: Int64?
     private var pendingShiftTime: TimeInterval = 0
@@ -36,11 +42,20 @@ final class ShiftCapsLockManager: ObservableObject {
     private static let leftShiftKeyCode: Int64 = 56
     private static let rightShiftKeyCode: Int64 = 60
 
-    private static let disallowedModifiers: CGEventFlags = [
+    private static let nonShiftShortcutModifiers: CGEventFlags = [
         .maskCommand,
         .maskControl,
         .maskAlternate,
         .maskSecondaryFn
+    ]
+
+    /// Virtual key codes for A-Z on US ANSI layout (digits/symbols stay untouched like real Caps Lock).
+    private static let letterKeyCodes: Set<Int64> = [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+        11, 12, 13, 14, 15, 16, 17,
+        31, 32, 34, 35,
+        37, 38, 40,
+        45, 46
     ]
 
     private init() {
@@ -70,6 +85,21 @@ final class ShiftCapsLockManager: ObservableObject {
     func openAccessibilitySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
+        }
+    }
+
+    func resetIfNotTargetSource() {
+        if isSoftwareCapsLockOn, !(isTargetInputSourceActive?() ?? false) {
+            setSoftwareCapsLock(false, showHUD: false)
+        }
+    }
+
+    private func setSoftwareCapsLock(_ newValue: Bool, showHUD: Bool) {
+        guard newValue != isSoftwareCapsLockOn else { return }
+        isSoftwareCapsLockOn = newValue
+        onCapsLockStateChanged?()
+        if showHUD {
+            showCapsLockHUD(isOn: newValue)
         }
     }
 
@@ -133,8 +163,7 @@ final class ShiftCapsLockManager: ObservableObject {
                     return Unmanaged.passUnretained(event)
                 }
                 let manager = Unmanaged<ShiftCapsLockManager>.fromOpaque(refcon).takeUnretainedValue()
-                manager.handleEvent(type: type, event: event)
-                return Unmanaged.passUnretained(event)
+                return manager.handleEvent(type: type, event: event)
             },
             userInfo: selfPtr
         ) else {
@@ -168,38 +197,62 @@ final class ShiftCapsLockManager: ObservableObject {
         isTapRunning = false
     }
 
-    private func handleEvent(type: CGEventType, event: CGEvent) {
+    private func handleEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap = eventTap {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
-            return
-        }
-
-        guard type == .flagsChanged else {
-            // Any key press, click, or scroll cancels a pending standalone Shift tap.
-            pendingShiftKeyCode = nil
-            return
+            return Unmanaged.passUnretained(event)
         }
 
         // Skip while Secure Input (e.g. password field) is active because keyDown won't be delivered.
         if IsSecureEventInputEnabled() {
             pendingShiftKeyCode = nil
-            return
+            return Unmanaged.passUnretained(event)
+        }
+
+        if type == .keyDown || type == .keyUp {
+            pendingShiftKeyCode = nil
+
+            // Apply software Caps Lock to A-Z without flipping system kIOHIDCapsLockState
+            // (flipping hardware Caps Lock would trigger Sogou's Caps Lock Chinese/English switch).
+            if isEnabled,
+               isSoftwareCapsLockOn,
+               (isTargetInputSourceActive?() ?? false) {
+                let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+                let flags = event.flags
+                if Self.letterKeyCodes.contains(keyCode),
+                   flags.intersection(Self.nonShiftShortcutModifiers).isEmpty {
+                    var updatedFlags = flags
+                    if updatedFlags.contains(.maskShift) {
+                        updatedFlags.remove(.maskShift)
+                    } else {
+                        updatedFlags.insert(.maskShift)
+                    }
+                    event.flags = updatedFlags
+                }
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
+        guard type == .flagsChanged else {
+            // Any mouse click or scroll cancels a pending standalone Shift tap.
+            pendingShiftKeyCode = nil
+            return Unmanaged.passUnretained(event)
         }
 
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
         let flags = event.flags
 
-        if !flags.intersection(Self.disallowedModifiers).isEmpty {
+        if !flags.intersection(Self.nonShiftShortcutModifiers).isEmpty {
             pendingShiftKeyCode = nil
-            return
+            return Unmanaged.passUnretained(event)
         }
 
         let isShiftKey = (keyCode == Self.leftShiftKeyCode || keyCode == Self.rightShiftKeyCode)
         guard isShiftKey else {
             pendingShiftKeyCode = nil
-            return
+            return Unmanaged.passUnretained(event)
         }
 
         let now = ProcessInfo.processInfo.systemUptime
@@ -216,44 +269,97 @@ final class ShiftCapsLockManager: ObservableObject {
         } else {
             guard let startedKey = pendingShiftKeyCode, startedKey == keyCode else {
                 pendingShiftKeyCode = nil
-                return
+                return Unmanaged.passUnretained(event)
             }
             let elapsed = now - pendingShiftTime
             pendingShiftKeyCode = nil
 
-            guard elapsed <= tapMaxDuration else { return }
-            guard isEnabled, (isTargetInputSourceActive?() ?? false) else { return }
+            guard elapsed <= tapMaxDuration else {
+                return Unmanaged.passUnretained(event)
+            }
+            guard isEnabled, (isTargetInputSourceActive?() ?? false) else {
+                return Unmanaged.passUnretained(event)
+            }
 
-            Self.toggleCapsLockState()
+            setSoftwareCapsLock(!isSoftwareCapsLockOn, showHUD: true)
+            NSLog("[InputLock] Software Caps Lock toggled: %@", isSoftwareCapsLockOn ? "ON" : "OFF")
         }
+
+        return Unmanaged.passUnretained(event)
     }
 
-    private static func toggleCapsLockState() {
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(kIOHIDSystemClass))
-        guard service != IO_OBJECT_NULL else {
-            NSLog("[InputLock] Could not find IOHIDSystem service.")
-            return
-        }
-        defer { IOObjectRelease(service) }
+    // MARK: - Subtle HUD Feedback
 
-        var connect: io_connect_t = IO_OBJECT_NULL
-        let openStatus = IOServiceOpen(service, mach_task_self_, UInt32(kIOHIDParamConnectType), &connect)
-        guard openStatus == KERN_SUCCESS, connect != IO_OBJECT_NULL else {
-            NSLog("[InputLock] IOServiceOpen failed: %d", openStatus)
-            return
-        }
-        defer { IOServiceClose(connect) }
+    private func showCapsLockHUD(isOn: Bool) {
+        hudDismissWorkItem?.cancel()
 
-        var currentState = false
-        let getStatus = IOHIDGetModifierLockState(connect, Int32(kIOHIDCapsLockState), &currentState)
-        guard getStatus == KERN_SUCCESS else {
-            NSLog("[InputLock] IOHIDGetModifierLockState failed: %d", getStatus)
-            return
+        let panel: NSPanel
+        if let existing = hudWindow {
+            panel = existing
+        } else {
+            panel = NSPanel(
+                contentRect: NSRect(x: 0, y: 0, width: 120, height: 34),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            panel.isFloatingPanel = true
+            panel.level = .statusBar
+            panel.backgroundColor = .clear
+            panel.isOpaque = false
+            panel.hasShadow = true
+            panel.ignoresMouseEvents = true
+            panel.collectionBehavior = [.canJoinAllSpaces, .transient, .fullScreenAuxiliary]
+            hudWindow = panel
         }
 
-        let setStatus = IOHIDSetModifierLockState(connect, Int32(kIOHIDCapsLockState), !currentState)
-        if setStatus != KERN_SUCCESS {
-            NSLog("[InputLock] IOHIDSetModifierLockState failed: %d", setStatus)
+        let effectView = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 120, height: 34))
+        effectView.material = .hudWindow
+        effectView.state = .active
+        effectView.wantsLayer = true
+        effectView.layer?.cornerRadius = 17
+        effectView.layer?.masksToBounds = true
+
+        let label = NSTextField(labelWithString: isOn ? "⇪ 大写已开启" : "⇪ 大写已关闭")
+        label.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        label.textColor = isOn ? .systemBlue : .labelColor
+        label.alignment = .center
+        label.sizeToFit()
+
+        let width = max(116, ceil(label.frame.width) + 28)
+        let height: CGFloat = 34
+        effectView.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        label.frame = NSRect(
+            x: 0,
+            y: (height - label.frame.height) / 2,
+            width: width,
+            height: label.frame.height
+        )
+        effectView.addSubview(label)
+        panel.contentView = effectView
+
+        if let screen = NSScreen.main ?? NSScreen.screens.first {
+            let visible = screen.visibleFrame
+            let origin = NSPoint(
+                x: visible.midX - width / 2,
+                y: visible.minY + 80
+            )
+            panel.setFrame(NSRect(origin: origin, size: NSSize(width: width, height: height)), display: true)
         }
+
+        panel.alphaValue = 1.0
+        panel.orderFrontRegardless()
+
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self, let win = self.hudWindow else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.2
+                win.animator().alphaValue = 0.0
+            }, completionHandler: {
+                win.orderOut(nil)
+            })
+        }
+        hudDismissWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75, execute: workItem)
     }
 }

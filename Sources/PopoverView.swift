@@ -136,7 +136,7 @@ struct PopoverView: View {
                                             VStack(alignment: .leading, spacing: 1) {
                                                 Text("轻按 Shift 切换大小写")
                                                     .font(.system(size: 11.5, weight: .medium))
-                                                Text("配合 Caps Lock 切中英；Shift+字母不受影响")
+                                                Text("软件大写（不触发 Caps Lock）；Shift+字母反向")
                                                     .font(.system(size: 10))
                                                     .foregroundStyle(.secondary)
                                             }
@@ -164,7 +164,11 @@ struct PopoverView: View {
                                                     Image(systemName: "checkmark.circle.fill")
                                                         .font(.system(size: 10))
                                                         .foregroundStyle(.green)
-                                                    Text("已生效（仅在搜狗输入法下触发）")
+                                                    Text(
+                                                        shiftCapsManager.isSoftwareCapsLockOn
+                                                            ? "已生效 · 当前大写已开启（轻按 Shift 关闭）"
+                                                            : "已生效（仅在搜狗输入法下触发）"
+                                                    )
                                                         .font(.system(size: 10.5))
                                                         .foregroundStyle(.secondary)
                                                 }
