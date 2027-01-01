@@ -39,7 +39,10 @@ swiftc \
   -framework SwiftUI \
   -framework Carbon \
   -framework ServiceManagement \
+  -framework ApplicationServices \
+  -framework IOKit \
   "$DIR/Sources/InputSourceManager.swift" \
+  "$DIR/Sources/ShiftCapsLockManager.swift" \
   "$DIR/Sources/PopoverView.swift" \
   "$DIR/Sources/AppDelegate.swift" \
   "$DIR/Sources/main.swift" \

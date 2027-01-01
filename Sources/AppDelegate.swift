@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
     private let manager = InputSourceManager.shared
+    private let shiftCapsManager = ShiftCapsLockManager.shared
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -16,7 +17,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
-        let contentView = PopoverView(manager: manager) {
+        shiftCapsManager.isTargetInputSourceActive = { [weak manager] in
+            guard let id = manager?.currentSourceID else { return false }
+            return InputSourceManager.isSogouSource(id)
+        }
+
+        let contentView = PopoverView(manager: manager, shiftCapsManager: shiftCapsManager) {
             NSApplication.shared.terminate(nil)
         }
         let hostingController = NSHostingController(rootView: contentView)
@@ -49,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             manager.refreshSources()
             manager.refreshLaunchAtLoginState()
+            shiftCapsManager.refreshAccessibilityStatus()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
         }

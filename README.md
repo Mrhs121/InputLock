@@ -21,8 +21,9 @@
 - **多场景自动恢复**：在切换前台应用或系统从睡眠唤醒时自动检查并恢复默认输入法。
 - **密码框安全避让**：检测到安全键盘输入（`IsSecureEventInputEnabled`）时自动跳过强制切换，避免干扰密码输入。
 - **一键切换与刷新**：支持随时刷新可用输入法列表、一键切换回默认输入法。
+- **搜狗增强（可选）**：点击「搜狗」条目右侧的齿轮按钮，可开启「轻按 Shift 切换大小写」（仅在搜狗激活时生效，按需申请辅助功能权限，不影响 `Shift + 字母` 输入大写及密码框输入）。
 - **开机自启**：基于 `ServiceManagement`（`SMAppService.mainApp`）支持登录时自动启动。
-- **零外部依赖**：仅依赖 macOS 原生框架（AppKit / SwiftUI / Carbon / ServiceManagement）。
+- **零外部依赖**：仅依赖 macOS 原生框架（AppKit / SwiftUI / Carbon / ServiceManagement / ApplicationServices / IOKit）。
 
 ## 系统要求
 
@@ -85,10 +86,11 @@ InputLock/
 ├── .github/workflows/
 │   └── release.yml              # GitHub Actions 自动构建与发布 DMG
 ├── Sources/
-│   ├── main.swift               # 应用入口（accessory 模式）
-│   ├── AppDelegate.swift        # 菜单栏图标与 Popover 管理
-│   ├── InputSourceManager.swift # 输入法枚举、监听、自动恢复与开机自启
-│   └── PopoverView.swift        # SwiftUI 菜单栏弹窗界面
+│   ├── main.swift                   # 应用入口（accessory 模式）
+│   ├── AppDelegate.swift            # 菜单栏图标与 Popover 管理
+│   ├── InputSourceManager.swift     # 输入法枚举、监听、自动恢复与开机自启
+│   ├── ShiftCapsLockManager.swift   # 可选：搜狗下轻按 Shift 切换大小写（IOKit + CGEventTap）
+│   └── PopoverView.swift            # SwiftUI 菜单栏弹窗界面
 ├── Assets/
 │   ├── AppIcon-1024.png         # 应用图标源图
 │   ├── AppIcon.icns             # macOS 打包图标

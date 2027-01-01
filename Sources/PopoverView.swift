@@ -2,7 +2,10 @@ import SwiftUI
 
 struct PopoverView: View {
     @ObservedObject var manager: InputSourceManager
+    @ObservedObject var shiftCapsManager: ShiftCapsLockManager
     let onQuit: () -> Void
+
+    @State private var expandedSogouID: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -65,25 +68,59 @@ struct PopoverView: View {
                     VStack(spacing: 2) {
                         ForEach(manager.availableSources) { source in
                             let isSelected = (source.id == manager.defaultSourceID)
-                            Button {
-                                manager.selectDefaultSource(source.id)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.6))
-                                    Text(source.name)
-                                        .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    if source.id == manager.currentSourceID {
-                                        Text("当前")
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.12)))
+                            let isSogou = InputSourceManager.isSogouSource(source.id)
+                            let isExpanded = (expandedSogouID == source.id)
+
+                            VStack(spacing: 0) {
+                                HStack(spacing: 6) {
+                                    Button {
+                                        manager.selectDefaultSource(source.id)
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.6))
+                                            Text(source.name)
+                                                .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 4)
+                                            if source.id == manager.currentSourceID {
+                                                Text("当前")
+                                                    .font(.system(size: 10))
+                                                    .foregroundStyle(.secondary)
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 1)
+                                                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.12)))
+                                            }
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if isSogou {
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.16)) {
+                                                if isExpanded {
+                                                    expandedSogouID = nil
+                                                } else {
+                                                    shiftCapsManager.refreshAccessibilityStatus()
+                                                    expandedSogouID = source.id
+                                                }
+                                            }
+                                        } label: {
+                                            Image(systemName: isExpanded ? "gearshape.fill" : "gearshape")
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(
+                                                    (isExpanded || shiftCapsManager.isEnabled)
+                                                        ? Color.accentColor
+                                                        : Color.secondary
+                                                )
+                                                .frame(width: 20, height: 20)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .help("搜狗输入法增强设置")
                                     }
                                 }
                                 .padding(.horizontal, 8)
@@ -92,9 +129,74 @@ struct PopoverView: View {
                                     RoundedRectangle(cornerRadius: 6)
                                         .fill(isSelected ? Color.accentColor.opacity(0.1) : Color.clear)
                                 )
-                                .contentShape(Rectangle())
+
+                                if isSogou && isExpanded {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Toggle(isOn: $shiftCapsManager.isEnabled) {
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text("轻按 Shift 切换大小写")
+                                                    .font(.system(size: 11.5, weight: .medium))
+                                                Text("配合 Caps Lock 切中英；Shift+字母不受影响")
+                                                    .font(.system(size: 10))
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        .toggleStyle(.switch)
+                                        .controlSize(.mini)
+
+                                        if shiftCapsManager.isEnabled {
+                                            if !shiftCapsManager.isAccessibilityGranted {
+                                                HStack(spacing: 6) {
+                                                    Image(systemName: "exclamationmark.triangle.fill")
+                                                        .font(.system(size: 10))
+                                                        .foregroundStyle(.orange)
+                                                    Text("需要「辅助功能」权限")
+                                                        .font(.system(size: 10.5))
+                                                        .foregroundStyle(.secondary)
+                                                    Spacer()
+                                                    Button("去授权") {
+                                                        shiftCapsManager.requestAccessibilityPermission()
+                                                    }
+                                                    .controlSize(.mini)
+                                                }
+                                            } else if shiftCapsManager.isTapRunning {
+                                                HStack(spacing: 4) {
+                                                    Image(systemName: "checkmark.circle.fill")
+                                                        .font(.system(size: 10))
+                                                        .foregroundStyle(.green)
+                                                    Text("已生效（仅在搜狗输入法下触发）")
+                                                        .font(.system(size: 10.5))
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                            } else {
+                                                HStack(spacing: 6) {
+                                                    Image(systemName: "exclamationmark.circle.fill")
+                                                        .font(.system(size: 10))
+                                                        .foregroundStyle(.orange)
+                                                    Text("监听未启动，请重试授权")
+                                                        .font(.system(size: 10.5))
+                                                        .foregroundStyle(.secondary)
+                                                    Spacer()
+                                                    Button("重试") {
+                                                        shiftCapsManager.refreshAccessibilityStatus()
+                                                    }
+                                                    .controlSize(.mini)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .fill(Color.primary.opacity(0.04))
+                                    )
+                                    .padding(.horizontal, 4)
+                                    .padding(.top, 3)
+                                    .padding(.bottom, 4)
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                                }
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                     .padding(4)
@@ -144,6 +246,6 @@ struct PopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 280)
+        .frame(width: 300)
     }
 }

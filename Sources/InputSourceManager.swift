@@ -79,6 +79,10 @@ final class InputSourceManager: ObservableObject {
         return currentSourceID.isEmpty ? "未知" : currentSourceID
     }
 
+    static func isSogouSource(_ id: String) -> Bool {
+        id.localizedCaseInsensitiveContains("sogou")
+    }
+
     func refreshSources() {
         availableSources = Self.fetchSelectableInputSources()
         currentSourceID = Self.fetchCurrentInputSourceID() ?? ""
